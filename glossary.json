@@ -1,7 +1,5 @@
 {
-  "tone": "Webtoon/Manhwa style Myanmar, natural and concise",
-  "terms": {
-    "Yeom Se-Ak": "ယွန်းဆယ်အက်",
-    "Han Ho": "ဟန်ဟို"
-  }
+  "target_language": "Burmese",
+  "style": "natural manhwa dialogue, concise sound effects",
+  "terms": {}
 }
