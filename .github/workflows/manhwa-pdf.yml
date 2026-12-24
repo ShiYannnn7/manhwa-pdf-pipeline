@@ -4,11 +4,11 @@ on:
   workflow_dispatch:
     inputs:
       manhwa_url:
-        description: "Manhwa series URL"
+        description: "Target manhwa URL"
         required: true
         type: string
       chunk_size:
-        description: "Pages/chapters per PDF part"
+        description: "Pages per PDF chunk"
         required: false
         default: "50"
         type: string
@@ -37,18 +37,16 @@ jobs:
         env:
           MANHWA_URL: ${{ inputs.manhwa_url }}
           CHUNK_SIZE: ${{ inputs.chunk_size }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          OPENAI_MODEL: gpt-4.1-mini
         run: |
           python pipeline.py
 
-      - name: Upload PDF artifacts
+      - name: Upload output PDFs and logs
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: manhwa-pdf-${{ github.run_id }}
-          path: |
-            output_pdfs/**/*.pdf
-            output_pdfs/**/failed_chapters.json
-          if-no-files-found: warn
-          retention-days: 7
+          name: manhwa-pdf-output
+          path: output_pdfs/
+          if-no-files-found: ignore
           
