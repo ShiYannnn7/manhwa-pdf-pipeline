@@ -134,13 +134,16 @@ def translate_page(client: OpenAI, model: str, img_path: Path, glossary: dict) -
     return (response.output_text or "").strip()
 
 
-def build_url_to_pdf(series_url: str, out_dir: Path, chunk_size: int = 50) -> None:
-    api_key = os.getenv("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError("Missing OPENAI_API_KEY environment variable")
+def _is_quota_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return "429" in msg or "insufficient_quota" in msg or "no credits remaining" in msg
 
+
+def build_url_to_pdf(series_url: str, out_dir: Path, chunk_size: int = 50) -> None:
+    skip_translate = os.getenv("SKIP_TRANSLATE", "").strip().lower() in ("1", "true", "yes")
+    api_key = os.getenv("OPENAI_API_KEY")
     model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
-    client = OpenAI(api_key=api_key)
+    client = OpenAI(api_key=api_key) if (api_key and not skip_translate) else None
 
     slug = slug_from_url(series_url)
     work_dir = out_dir / slug
@@ -156,10 +159,16 @@ def build_url_to_pdf(series_url: str, out_dir: Path, chunk_size: int = 50) -> No
         chapters = fetch_chapters(series_url)
     except Exception as exc:
         (work_dir / "failed_chapters.json").write_text(
-            json.dumps([{"url": series_url, "stage": "fetch", "error": str(exc)}], ensure_ascii=False, indent=2),
+            json.dumps(
+                [{"url": series_url, "stage": "fetch", "error": str(exc)}],
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
         return
+
+    quota_exhausted = skip_translate or (client is None)
 
     for ch in chapters:
         ch_id = str(ch.get("chapter", "unknown"))
@@ -167,8 +176,37 @@ def build_url_to_pdf(series_url: str, out_dir: Path, chunk_size: int = 50) -> No
             ch_texts = []
             for img_path in ch.get("images", []):
                 p = Path(img_path)
-                mm_text = translate_page(client, model, p, glossary)
-                ch_texts.append({"page": p.name, "mm": mm_text})
+                mm_text = ""
+                status = "skipped"
+
+                if not quota_exhausted and client is not None:
+                    try:
+                        mm_text = translate_page(client, model, p, glossary)
+                        status = "translated"
+                    except Exception as exc:
+                        if _is_quota_error(exc):
+                            quota_exhausted = True
+                            status = "skipped_no_credits"
+                            failed.append(
+                                {
+                                    "chapter": ch_id,
+                                    "page": p.name,
+                                    "stage": "translate",
+                                    "error": str(exc),
+                                }
+                            )
+                        else:
+                            status = "error"
+                            failed.append(
+                                {
+                                    "chapter": ch_id,
+                                    "page": p.name,
+                                    "stage": "translate",
+                                    "error": str(exc),
+                                }
+                            )
+
+                ch_texts.append({"page": p.name, "mm": mm_text, "status": status})
                 with Image.open(p) as im:
                     rendered_pages.append(im.convert("RGB"))
 
@@ -177,7 +215,7 @@ def build_url_to_pdf(series_url: str, out_dir: Path, chunk_size: int = 50) -> No
                 encoding="utf-8",
             )
         except Exception as exc:
-            failed.append({"chapter": ch_id, "stage": "translate", "error": str(exc)})
+            failed.append({"chapter": ch_id, "stage": "render", "error": str(exc)})
 
     for i in range(0, len(rendered_pages), chunk_size):
         chunk = rendered_pages[i : i + chunk_size]
