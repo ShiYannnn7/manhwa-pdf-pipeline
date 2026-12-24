@@ -1,0 +1,54 @@
+name: Manhwa URL to PDF
+
+on:
+  workflow_dispatch:
+    inputs:
+      manhwa_url:
+        description: "Manhwa series URL"
+        required: true
+        type: string
+      chunk_size:
+        description: "Pages/chapters per PDF part"
+        required: false
+        default: "50"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build-pdf:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Run pipeline
+        env:
+          MANHWA_URL: ${{ inputs.manhwa_url }}
+          CHUNK_SIZE: ${{ inputs.chunk_size }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python pipeline.py
+
+      - name: Upload PDF artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: manhwa-pdf-${{ github.run_id }}
+          path: |
+            output_pdfs/**/*.pdf
+            output_pdfs/**/failed_chapters.json
+          if-no-files-found: warn
+          retention-days: 7
+          
