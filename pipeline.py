@@ -1,10 +1,11 @@
+import base64
 import json
 import os
 import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-from google import genai
+from openai import OpenAI
 from PIL import Image
 
 
@@ -14,35 +15,44 @@ def slug_from_url(url: str) -> str:
 
 
 def fetch_chapters(series_url: str) -> list[dict]:
-    """
-    Site-specific fetcher/scraper ကို ဒီနေရာမှာ ထည့်ပါ။
-    Return format: [{"chapter": "001", "images": [Path("chapters/001/01.jpg"), ...]}, ...]
-    """
+    # Target site chapter/image scraper goes here.
+    # Return format: [{"chapter": "1", "images": [Path("..."), ...]}]
     raise NotImplementedError("Implement chapter/image fetcher for the target site")
 
 
-def translate_page(client: genai.Client, model: str, img_path: Path, glossary: dict) -> str:
+def translate_page(client: OpenAI, model: str, img_path: Path, glossary: dict) -> str:
     glossary_text = json.dumps(glossary, ensure_ascii=False)
     prompt = (
         "Translate all visible comic/manhwa text on this image into natural Burmese. "
         "Return plain text only, preserving speaker order. "
         f"Glossary/style: {glossary_text}"
     )
-    with Image.open(img_path) as img:
-        response = client.models.generate_content(
-            model=model,
-            contents=[img, prompt],
-        )
-    return (response.text or "").strip()
+    ext = img_path.suffix.lower()
+    mime = "image/png" if ext == ".png" else "image/webp" if ext == ".webp" else "image/jpeg"
+    b64 = base64.b64encode(img_path.read_bytes()).decode("ascii")
+
+    response = client.responses.create(
+        model=model,
+        input=[
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_text", "text": prompt},
+                    {"type": "input_image", "image_url": f"data:{mime};base64,{b64}"},
+                ],
+            }
+        ],
+    )
+    return (response.output_text or "").strip()
 
 
 def build_url_to_pdf(series_url: str, out_dir: Path, chunk_size: int = 50) -> None:
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
-        raise RuntimeError("Missing GEMINI_API_KEY environment variable")
+        raise RuntimeError("Missing OPENAI_API_KEY environment variable")
 
-    model = os.getenv("GEMINI_MODEL", "gemini-2.5-flash")
-    client = genai.Client(api_key=api_key)
+    model = os.getenv("OPENAI_MODEL", "gpt-4.1-mini")
+    client = OpenAI(api_key=api_key)
 
     slug = slug_from_url(series_url)
     work_dir = out_dir / slug
