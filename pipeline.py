@@ -2,9 +2,12 @@ import base64
 import json
 import os
 import re
+import time
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
+import requests
+from bs4 import BeautifulSoup
 from openai import OpenAI
 from PIL import Image
 
@@ -14,10 +17,95 @@ def slug_from_url(url: str) -> str:
     return re.sub(r"[^a-zA-Z0-9_-]+", "_", path)[-60:]
 
 
+def _download_image(
+    session: requests.Session,
+    img_url: str,
+    referer: str,
+    out_path: Path,
+) -> bool:
+    headers = {"Referer": referer}
+    for attempt in range(3):
+        try:
+            resp = session.get(img_url, headers=headers, timeout=30)
+            if resp.status_code == 200 and resp.content:
+                out_path.write_bytes(resp.content)
+                with Image.open(out_path) as im:
+                    im.verify()
+                return True
+        except Exception:
+            time.sleep(1 + attempt)
+    if out_path.exists():
+        out_path.unlink(missing_ok=True)
+    return False
+
+
 def fetch_chapters(series_url: str) -> list[dict]:
-    # Target site chapter/image scraper goes here.
-    # Return format: [{"chapter": "1", "images": [Path("..."), ...]}]
-    raise NotImplementedError("Implement chapter/image fetcher for the target site")
+    session = requests.Session()
+    session.headers.update(
+        {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/124.0.0.0 Safari/537.36"
+            ),
+            "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        }
+    )
+
+    resp = session.get(series_url, timeout=30)
+    resp.raise_for_status()
+
+    soup = BeautifulSoup(resp.text, "html.parser")
+    containers = soup.select(
+        ".reading-content img, .chapter-content img, #readerarea img, .wp-manga-chapter-img, article img"
+    )
+    if not containers:
+        containers = soup.find_all("img")
+
+    img_urls: list[str] = []
+    seen: set[str] = set()
+    for img in containers:
+        raw = (
+            img.get("data-src")
+            or img.get("data-lazy-src")
+            or img.get("data-original")
+            or img.get("src")
+            or ""
+        ).strip()
+        if not raw or raw.startswith("data:"):
+            continue
+        full_url = urljoin(series_url, raw)
+        lower = full_url.lower()
+        if any(bad in lower for bad in ("logo", "avatar", "icon", "banner", "ads", "spinner")):
+            continue
+        if full_url not in seen:
+            seen.add(full_url)
+            img_urls.append(full_url)
+
+    if not img_urls:
+        raise RuntimeError(
+            "No chapter images found in static HTML (site may require JS/Browser or block requests)"
+        )
+
+    match = re.search(r"chapter[-_]?(\d+(?:\.\d+)?)", series_url, re.IGNORECASE)
+    chapter_id = match.group(1) if match else "unknown"
+
+    cache_dir = Path("output_pdfs") / "_cache" / slug_from_url(series_url) / f"ch_{chapter_id}"
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    downloaded: list[Path] = []
+    for idx, url in enumerate(img_urls, start=1):
+        ext = os.path.splitext(urlparse(url).path)[1].lower()
+        if ext not in (".jpg", ".jpeg", ".png", ".webp"):
+            ext = ".jpg"
+        out_file = cache_dir / f"{idx:03d}{ext}"
+        if out_file.exists() or _download_image(session, url, series_url, out_file):
+            downloaded.append(out_file)
+
+    if not downloaded:
+        raise RuntimeError("Found image URLs, but downloading images failed")
+
+    return [{"chapter": chapter_id, "images": downloaded}]
 
 
 def translate_page(client: OpenAI, model: str, img_path: Path, glossary: dict) -> str:
